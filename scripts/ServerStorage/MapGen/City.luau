@@ -1042,7 +1042,26 @@ end
 
 ------------------------------------------------------------------ buildings on the plots
 -- all special builders work in a local frame: footprint [-w/2,w/2] x [-d/2,d/2], front faces -Z
+-- parked cars: low-poly mesh cars (ServerStorage.ParkedCarMeshes, front = -Z; one MeshPart each, so the
+-- renderer instances them), parked either way round. Without the meshes: the old two-part box car.
+local CARMESH = game:GetService("ServerStorage"):FindFirstChild("ParkedCarMeshes")
+Ci.CARSCALE = {Sedan = 1.16, Hatch = 1.2, KeiVan = 1.2}
+local function meshCar(par, src, cf)
+	local p = src:Clone()
+	p.Size = src.Size * (Ci.CARSCALE[src.Name] or 1.15)
+	p.CFrame = cf * CF(0, p.Size.Y / 2, 0)
+	p.Parent = par
+	return p
+end
+Ci.meshCar = meshCar
 local function car(par, r, x, z, yaw, y)
+	local list = CARMESH and CARMESH:GetChildren()
+	if list and #list > 0 then
+		table.sort(list, function(a, b) return a.Name < b.Name end)
+		local src = list[r:NextInteger(1, #list)]
+		local flip = r:NextNumber() < 0.5 and math.pi or 0
+		return meshCar(par, src, CF(x, (y or 0), z) * CFrame.Angles(0, yaw + flip, 0))
+	end
 	local col = M.pick(r, {C(240, 240, 240), C(25, 25, 30), C(200, 40, 40), C(70, 120, 200), C(220, 200, 120), C(150, 150, 155)})
 	local cf = CF(x, (y or 0) + 1.9, z) * CFrame.Angles(0, yaw, 0)
 	M.part(par, V3(6.4, 2.6, 13), cf, col, Mat.SmoothPlastic, SOLID)
@@ -1431,8 +1450,9 @@ local function fill(par, r, kind, cx, cz, S)
 		end
 	end
 end
-function Ci.buildInfill(root)
-	local f = M.folder(root, "Infill")
+-- dry = only mark the squares in the plot raster (what the finished map has), build nothing
+function Ci.buildInfill(root, dry)
+	local f = not dry and M.folder(root, "Infill")
 	local n = 0
 	for _, pass in ipairs({{S = 116, prob = 1}, {S = 56, prob = 0.5}}) do
 		local S = pass.S
@@ -1451,7 +1471,7 @@ function Ci.buildInfill(root)
 							elseif d == "industrial" then kind = roll < 0.6 and "containers" or "parking"
 							elseif d == "shinjuku" then kind = roll < 0.7 and "plaza" or "parking"
 							else kind = roll < 0.5 and "plaza" or "parking" end
-							fill(f, r, kind, x, z, S)
+							if not dry then fill(f, r, kind, x, z, S) end
 							markSq(x, z, S)
 							n += 1
 						end
@@ -1462,6 +1482,192 @@ function Ci.buildInfill(root)
 		end
 	end
 	return n
+end
+
+------------------------------------------------------------------ corner lots
+-- The plots along each street stop short of every junction (the junction plate is kept clear), so most
+-- corners, and the far side of every T, were left as bare concrete: easy to slide into at speed and then
+-- stuck against the backs of the buildings around it. This pass finds each of those pockets and builds on
+-- it, fronting the street with the same setback as the neighbours.
+-- It looks at what's actually standing in the map (so it can run on a finished city, and never builds
+-- over anything), plus the plot raster for the plots and infill squares that are open on purpose
+-- (gardens, parks, plazas). Run it after plan / junctions / rasterize / makePads / buildInfill(root, true).
+local CORNER_MAX = { -- biggest corner building (along the street, deep)
+	shibuya = {60, 48}, shinjuku = {110, 100}, ginza = {80, 64}, residential = {46, 38}, industrial = {120, 80},
+}
+local CORNER_MIN_W, CORNER_MIN_D = 12, 10 -- smaller pockets are too small to get a car into
+
+-- a building for a corner plot: something that reads as a corner shop / corner block, never open ground
+local function buildCornerPad(par, p)
+	local r = Random.new(p.seed)
+	local w, d = p.w, p.d
+	local hw, hd = w / 2, d / 2
+	local y0 = 0.6
+	local f = {0, -1}
+	local roll = r:NextNumber()
+	local function plinth() M.box(par, -hw - 1, 0, -hd - 1, hw + 1, y0, hd + 1, C(168, 165, 158), Mat.Concrete, SOLID) end
+	-- keep thin plots from turning into needles
+	local function cap(H) return math.min(H, math.max(25, math.min(w, d) * 2.5)) end
+	if p.dist == "industrial" then
+		plinth(); B.warehouse(par, r, -hw, -hd, hw, hd, r:NextNumber(24, 40), y0, f)
+	elseif p.dist == "residential" then
+		if w >= 26 and d >= 18 and roll < 0.3 then plinth(); konbini(par, r, w, d)
+		elseif w < 36 and roll < 0.45 then plinth(); B.izakaya(par, r, -hw, -hd, hw, hd, r:NextInteger(16, 24), y0, f)
+		elseif w >= 24 and d >= 16 and roll < 0.7 then plinth(); B.apartment(par, r, -hw, -hd, hw, hd, cap(r:NextInteger(2, 4) * 11 + 6), y0, f)
+		else B.house(par, r, -hw + 1, -hd + 1, hw - 1, hd - 1, r:NextNumber(14, 22), 0, f) end
+	else -- shibuya / shinjuku / ginza
+		plinth()
+		if w < 30 and roll < 0.3 then B.izakaya(par, r, -hw, -hd, hw, hd, r:NextInteger(16, 26), y0, f)
+		elseif w >= 20 and roll < 0.42 then konbini(par, r, w, d)
+		else
+			local H = (p.dist == "shinjuku") and r:NextInteger(5, 12) * 12 + 13 or r:NextInteger(3, 8) * 12 + 13
+			B.midrise(par, r, -hw, -hd, hw, hd, cap(H), y0, f, {billboard = 0.3, signP = 0.7, bladeP = 0.6})
+		end
+	end
+end
+Ci.buildCornerPad = buildCornerPad
+
+function Ci.buildCornerLots(root, dry)
+	local map = M.root()
+	local folder = not dry and M.folder(root, "CornerFill")
+	-- anything standing on a spot (ground and streets aside); decorative parts don't count, they can't
+	-- block a car anyway
+	local solidP = RaycastParams.new()
+	solidP.FilterType = Enum.RaycastFilterType.Exclude
+	solidP.FilterDescendantsInstances = {workspace.Terrain, map:FindFirstChild("Ground"), map:FindFirstChild("Streets"),
+		workspace:FindFirstChild("Cars")}
+	local roadP = RaycastParams.new()
+	roadP.FilterType = Enum.RaycastFilterType.Include
+	roadP.FilterDescendantsInstances = {map:FindFirstChild("Streets")}
+	local buf = Ci.buf
+	local function lotFree(x, z)
+		local i = rIdx(x, z)
+		if not i or buffer.readu8(buf, i) >= 2 then return false end -- plots, reserved, infill, corner lots
+		if padBlocked(x, z) then return false end
+		return workspace:Raycast(V3(x, 400, z), V3(0, -399.7, 0), solidP) == nil
+	end
+	local function roadFree(x, z)
+		return workspace:Raycast(V3(x, 3, z), V3(0, -6, 0), roadP) == nil
+	end
+	-- every sample (3-stud grid, edges included) of the rect [u0,u1] x [v0,v1] in frame fr passes test
+	local function all(fr, u0, u1, v0, v1, test)
+		local u = u0
+		while true do
+			local v = v0
+			while true do
+				local x = fr.o.X + fr.a.X * u + fr.b.X * v
+				local z = fr.o.Z + fr.a.Z * u + fr.b.Z * v
+				if not test(x, z) then return false end
+				if v >= v1 then break end
+				v = math.min(v + 3, v1)
+			end
+			if u >= u1 then break end
+			u = math.min(u + 3, u1)
+		end
+		return true
+	end
+	-- the lot part [lu0,lu1] x [lv0,lv1] is free and no street comes into [ru0,ru1] x [rv0,rv1] (the same
+	-- area grown by the setback)
+	local function ok(fr, lu0, lu1, lv0, lv1, ru0, ru1, rv0, rv1)
+		return all(fr, lu0, lu1, lv0, lv1, lotFree) and all(fr, ru0, ru1, rv0, rv1, roadFree)
+	end
+	-- find the free spot nearest the corner along the street, then grow it into the biggest plot that fits
+	-- (each growth step only tests the strip it adds)
+	local function pocket(fr, hw, uMin, uMax)
+		local probe = fr.o + fr.a * ((uMin + uMax) / 2) + fr.b * (hw + 20)
+		local dist = M.district(probe.X, probe.Z)
+		local prm = DP[dist]
+		local mx = CORNER_MAX[dist]
+		if not prm or not mx then return nil end
+		local m = prm.set + 4
+		local su, sv
+		for v0 = hw + m - 2, hw + m + 12, 2 do
+			for u = uMin, uMax, 3 do
+				local cx = fr.o.X + fr.a.X * (u + 4) + fr.b.X * (v0 + 4)
+				local cz = fr.o.Z + fr.a.Z * (u + 4) + fr.b.Z * (v0 + 4)
+				if lotFree(cx, cz) and ok(fr, u, u + 8, v0, v0 + 8, u - m, u + 8 + m, v0 - m, v0 + 8 + m) then
+					su, sv = u, v0
+					break
+				end
+			end
+			if su then break end
+		end
+		if not su then return nil end
+		local u0, u1, v0, v1 = su, su + 8, sv, sv + 8
+		local st = 3
+		local gU1, gU0, gV1 = true, true, true
+		while gU1 or gU0 or gV1 do
+			if gU1 then
+				if u1 - u0 + st <= mx[1] and ok(fr, u1, u1 + st, v0, v1, u1, u1 + st + m, v0 - m, v1 + m) then
+					u1 += st
+				else gU1 = false end
+			end
+			if gU0 then
+				if u1 - u0 + st <= mx[1] and ok(fr, u0 - st, u0, v0, v1, u0 - st - m, u0, v0 - m, v1 + m) then
+					u0 -= st
+				else gU0 = false end
+			end
+			if gV1 then
+				if v1 - v0 + st <= mx[2] and ok(fr, u0, u1, v1, v1 + st, u0 - m, u1 + m, v1, v1 + st + m) then
+					v1 += st
+				else gV1 = false end
+			end
+		end
+		if u1 - u0 < CORNER_MIN_W or v1 - v0 < CORNER_MIN_D then return nil end
+		return {fr = fr, u0 = u0, u1 = u1, v0 = v0, v1 = v1, dist = dist, area = (u1 - u0) * (v1 - v0)}
+	end
+	local built, area, list = 0, 0, {}
+	for idx, n in ipairs(Ci.nodes) do
+		if n.arms and #n.arms >= 3 and not n.scramble then
+			local o = V3(n.p.X, 0, n.p.Z)
+			for k = 1, #n.arms do
+				local A, Bm = n.arms[k], n.arms[k % #n.arms + 1]
+				local g = (Bm.ang - A.ang) % (2 * math.pi)
+				-- frames: u along an arm (away from the junction), v away from that street into the corner
+				local frames = {{fr = {o = o, a = A.d, b = V3(-A.d.Z, 0, A.d.X)}, hw = A.hw, mt = A.mt}}
+				if g < math.rad(165) then
+					table.insert(frames, {fr = {o = o, a = Bm.d, b = V3(Bm.d.Z, 0, -Bm.d.X)}, hw = Bm.hw, mt = Bm.mt})
+				end
+				for attempt = 1, 2 do
+					local best
+					for _, F in ipairs(frames) do
+						-- a corner: from the junction out to where the street's plots start; the far side of
+						-- a T (nearly straight through): either side of the junction
+						local uMin = (g < math.rad(165)) and 0 or -(F.mt + 8)
+						local q = pocket(F.fr, F.hw, uMin, F.mt + 8)
+						if q and (not best or q.area > best.area) then best = q end
+					end
+					if not best then break end
+					local fr = best.fr
+					local w, d = best.u1 - best.u0, best.v1 - best.v0
+					local c = fr.o + fr.a * ((best.u0 + best.u1) / 2) + fr.b * ((best.v0 + best.v1) / 2)
+					rectMark(c, fr.a, fr.b, w + 2, d + 2, 5)
+					local pad = {c = c, t = fr.a, n = fr.b, w = w, d = d, dist = best.dist, seed = n.id * 100 + k * 10 + attempt}
+					if not dry then
+						local tmp = Instance.new("Model")
+						buildCornerPad(tmp, pad)
+						tmp.WorldPivot = CF()
+						tmp:PivotTo(CFrame.lookAt(c, c - fr.b))
+						local key = math.floor(c.X / 480) .. "_" .. math.floor(c.Z / 480)
+						local cm = folder:FindFirstChild("C" .. key)
+						if not cm then
+							cm = Instance.new("Model"); cm.Name = "C" .. key
+							cm.LevelOfDetail = Enum.ModelLevelOfDetail.StreamingMesh
+							cm.Parent = folder
+						end
+						for _, ch in ipairs(tmp:GetChildren()) do ch.Parent = cm end
+						tmp:Destroy()
+					end
+					built += 1
+					area += w * d
+					table.insert(list, pad)
+				end
+			end
+		end
+		if idx % 10 == 0 then task.wait() end
+	end
+	Ci.cornerLots = list
+	return built, area
 end
 
 return Ci

@@ -18,6 +18,24 @@ local DECO = M.DECO
 
 local function litCol(r) return LIT[r:NextInteger(1, #LIT)] end
 
+-- facades: one box per building (or tier) whose tiling PBR material draws the windows, frames and floor
+-- bands, reflects like glass and lights its rooms at night (see Facades). A thin roof slab caps the top
+-- (the facade material would show windows on the roof).
+local FAC = require(game.ServerStorage.MapGen.Facades)
+B.FAC = FAC
+local ROOF = C(108, 108, 106)
+function B.facade(par, x0, z0, x1, z1, y0, y1, style, tint, noRoof)
+	local p = M.box(par, x0, y0, z0, x1, y1, z1, tint or C(255, 255, 255), Mat.SmoothPlastic, SOLID)
+	FAC.apply(p, style)
+	if not noRoof then M.box(par, x0, y1, z0, x1, y1 + 0.3, z1, ROOF, Mat.Concrete, DECO) end
+	return p
+end
+-- wall colours tint the facade textures (which are light); keep them from going too dark
+local function facadeTint(c)
+	return c:Lerp(C(255, 255, 255), 0.4)
+end
+B.facadeTint = facadeTint
+
 -- window core split into lit / dark chunks by floors
 function B.core(par, r, x0, z0, x1, z1, y0, y1, litProb, fh, cmin, cmax)
 	local y = y0
@@ -148,15 +166,11 @@ function B.glassTower(par, r, x0, z0, x1, z1, H, y0, f, opt)
 	local frame = r:NextNumber() < 0.5 and C(190, 195, 200) or C(80, 85, 92)
 	local fmat = r:NextNumber() < 0.5 and Mat.Metal or Mat.Concrete
 	local fh = 12
-	local bandEvery = H > 400 and 24 or 12
-	local finSp = r:NextNumber(9, 16)
-	local litP = opt.lit or r:NextNumber(0.2, 0.42)
+	local glass = opt.glass or M.pick(r, {"curtain_blue", "curtain_teal", "curtain_blue", "glass_light"})
 	for t = 1, tiers do
 		local top = (t == tiers) and (y0 + H) or (y + (y0 + H - y) * r:NextNumber(0.45, 0.65))
 		top = y + math.max(fh, math.floor((top - y) / fh) * fh)
-		B.core(par, r, x0, z0, x1, z1, y, top, litP, fh, 2, 6)
-		B.bands(par, x0, z0, x1, z1, y, top, bandEvery, 1.6, 0.5, frame, fmat)
-		B.fins(par, x0, z0, x1, z1, y, top, finSp, 0.9, 0.4, frame, fmat)
+		B.facade(par, x0, z0, x1, z1, y, top, glass)
 		-- corner columns
 		for _, cx in ipairs({x0, x1}) do
 			for _, cz in ipairs({z0, z1}) do
@@ -223,19 +237,14 @@ function B.midrise(par, r, x0, z0, x1, z1, H, y0, f, opt)
 	local yb = y0 + gH
 	local top = y0 + H
 	if style == 1 then
-		-- ribbon windows: core + thick wall bands
-		B.core(par, r, x0 + 0.3, z0 + 0.3, x1 - 0.3, z1 - 0.3, yb, top, opt.lit or 0.32, fh, 1, 3)
-		B.bands(par, x0, z0, x1, z1, yb, top, fh, fh * 0.5, 0, wc[1], wc[2])
+		-- ribbon windows between wall bands (tinted with the wall colour)
+		B.facade(par, x0, z0, x1, z1, yb, top, "ribbon", facadeTint(wc[1]), true)
 	elseif style == 2 then
-		-- punched windows: core + bands + fins in wall material
-		B.core(par, r, x0 + 0.3, z0 + 0.3, x1 - 0.3, z1 - 0.3, yb, top, opt.lit or 0.3, fh, 1, 3)
-		B.bands(par, x0, z0, x1, z1, yb, top, fh, fh * 0.45, 0, wc[1], wc[2])
-		B.fins(par, x0, z0, x1, z1, yb, top, r:NextNumber(7, 11), 2.4, 0, wc[1], wc[2])
+		-- punched windows in a tiled wall
+		B.facade(par, x0, z0, x1, z1, yb, top, "punched", facadeTint(wc[1]), true)
 	else
 		-- glass curtain facade, light frame
-		B.core(par, r, x0 + 0.3, z0 + 0.3, x1 - 0.3, z1 - 0.3, yb, top, opt.lit or 0.36, fh, 1, 4)
-		B.bands(par, x0, z0, x1, z1, yb, top, fh, 1.2, 0.3, C(200, 200, 200), Mat.Metal)
-		B.fins(par, x0, z0, x1, z1, yb, top, r:NextNumber(6, 10), 0.6, 0.3, C(200, 200, 200), Mat.Metal)
+		B.facade(par, x0, z0, x1, z1, yb, top, "glass_light", nil, true)
 	end
 	-- stacked floor signs on the front ("zakkyo" building)
 	local floors = math.floor((top - yb) / fh)
@@ -299,32 +308,10 @@ function B.izakaya(par, r, x0, z0, x1, z1, H, y0, f)
 	end
 end
 
--- apartment block (mansion) with balconies on the front
+-- apartment block (mansion): balconies, sliding doors and lit rooms are all in the facade material
 function B.apartment(par, r, x0, z0, x1, z1, H, y0, f)
 	local wc = M.pick(r, {{C(220, 215, 205), Mat.Plaster}, {C(200, 190, 170), Mat.CeramicTiles}, {C(170, 160, 150), Mat.CeramicTiles}, {C(185, 185, 180), Mat.Concrete}, {C(150, 110, 90), Mat.Brick}})
-	M.box(par, x0, y0, z0, x1, y0 + H, z1, wc[1], wc[2], SOLID)
-	local c, t, fw = faceInfo(x0, z0, x1, z1, f)
-	local fh = 11
-	local y = y0 + 4
-	local n = 0
-	while y + fh <= y0 + H - 2 do
-		-- window strip
-		local lit = r:NextNumber() < 0.45
-		B.facePanel(par, x0, z0, x1, z1, f, 0, fw * 0.9, y + 1, y + 8, 0.2, lit and litCol(r) or M.pick(r, DARKGLASS), lit and Mat.Neon or Mat.Glass)
-		local fv = V3(f[1], 0, f[2])
-		local cc = c + fv * 2.5 + V3(0, y + 2.6, 0)
-		M.part(par, V3(fw * 0.96, 3.6, 0.4), CFrame.lookAt(cc, cc + fv), M.pick(r, {C(80, 85, 90), C(200, 200, 200), C(120, 140, 150)}), Mat.Metal, DECO).Transparency = 0.15
-		y += fh
-		n += 1
-	end
-	-- side windows (lit columns)
-	local others = {{-f[2], f[1]}, {f[2], -f[1]}}
-	for _, of in ipairs(others) do
-		if r:NextNumber() < 0.6 then
-			local _, _, ow = faceInfo(x0, z0, x1, z1, of)
-			B.facePanel(par, x0, z0, x1, z1, of, r:NextNumber(-ow * 0.3, ow * 0.3), 3, y0 + 4, y0 + H - 4, 0.2, M.pick(r, DARKGLASS), Mat.Glass)
-		end
-	end
+	B.facade(par, x0, z0, x1, z1, y0, y0 + H, "apartment", facadeTint(wc[1]), true)
 	roofStuff(par, r, x0, z0, x1, z1, y0 + H)
 end
 

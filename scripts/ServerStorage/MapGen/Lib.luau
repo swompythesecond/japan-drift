@@ -257,7 +257,7 @@ function M.sign(parent, cf, w, h, text, style, colorA, colorB, vertical, depth)
 	g.LightInfluence = 0
 	g.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
 	g.PixelsPerStud = math.clamp(120 / math.min(w, h), 1.2, 20)
-	g.MaxDistance = 1000
+	g.MaxDistance = 300 -- (signs further away are not drawn: they cost a draw call or three each)
 	local fr = Instance.new("Frame")
 	fr.Size = UDim2.fromScale(1, 1)
 	fr.BorderSizePixel = 0
